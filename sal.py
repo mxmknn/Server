@@ -15,7 +15,7 @@ db = SQLAlchemy(app)
 class Item(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     role = db.Column(db.String(120), nullable=False)
-    experience = db.Column(db.Integer, nullable=False)  # опыт
+    experience = db.Column(db.String(120), nullable=False)  # опыт
     skill = db.Column(db.String(120), nullable=False)
     region = db.Column(db.String(120), nullable=False)
 
@@ -45,8 +45,8 @@ def create_item():
     region = payload.get("region")
     if not role or not skill or not region:
         return jsonify({"error": "not all data entered"}), 400
-    if experience is None and not isinstance(experience, int) or experience < 0:
-        return jsonify({"error": "experience must be a number or less than zero experience"}), 400
+    #if experience is None and not isinstance(experience, int) or experience < 0:
+        #return jsonify({"error": "experience must be a number or less than zero experience"}), 400
 
     item = Item(role=role, experience=experience, skill=skill, region=region)
     db.session.add(item)
