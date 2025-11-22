@@ -11,8 +11,7 @@ import os
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["SALARY_API_URL"] = "http://case-1.hack.prodcontest.ru:8082"
-app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
+app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"
 db = SQLAlchemy(app)
 
 #создание бд 
@@ -100,22 +99,22 @@ def salary_range():
         skills_str = [str(skill).strip() for skill in skills if str(skill).strip()]
     else:
         return jsonify({"error": "skills must be a list or comma-separated string"}), 400
-    skills_db = ", ".join(skills_str)
 
     api_url = current_app.config.get("SALARY_API_URL")#Проверяется наличие URL внешнего API в конфигурации приложения
     if not api_url:
         return jsonify({"error": "external salary API is not configured"}), 503
+        
+
 
     resume_payload = {
-        "role": role,
+        "vacancy_nm": role,
         "region": region,
         "experience_years": experience_years,
-        "skills": skills_db,
+        "key_skills": skills_str,
     }
+    
     headers = {}
-    token = current_app.config.get("SALARY_API_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"  # пример добавления токена
+    
 
     try:
         response = requests.post(api_url+"/api/predict", json=resume_payload, headers=headers, timeout=10)#*
