@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-
+from flask import Flask, current_app, jsonify, request
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.exc import SQLAlchemyError
 import requests
@@ -9,18 +9,14 @@ import json
 import re
 import time
 import logging
-from  pprint import pprint
-from flask import Flask, Blueprint, current_app, jsonify, request
-import requests
-
 
 # Configure and initialize Flask + SQLite
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"# API
+app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"
 app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
-app.config["OLLAMA_URL"] = "http://localhost:11434/api/generate"#ии
+app.config["OLLAMA_URL"] = "http://localhost:11434/api/generate"
 app.config["OLLAMA_MODEL"] = "gemma3:4b"
 app.config["MAX_LLM_ATTEMPTS"] = 15
 db = SQLAlchemy(app)
@@ -29,7 +25,7 @@ db = SQLAlchemy(app)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-#объекты базы данных
+
 class Item(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     vacancy_nm = db.Column(db.String(120), nullable=False)
@@ -335,6 +331,114 @@ def get_salary_range_from_api(resume_data: dict) -> dict:
         return {"error": "salary API returned invalid data", "response_text": response.text}
 
 
+def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = None) -> dict:
+    """Улучшение резюме с проверкой зарплаты после каждого успешного улучшения"""
+    if max_attempts is None:
+        max_attempts = current_app.config.get("MAX_LLM_ATTEMPTS", 15)
+    
+    attempts = []
+    best_improvement = None
+    best_salary_improvement = 0
+    
+    # Получаем исходную зарплату
+    original_salary_result = get_salary_range_from_api(original_resume)
+    if "error" in original_salary_result:
+        return {
+            "success": False,
+            "error": f"Cannot get original salary: {original_salary_result['error']}",
+            "total_attempts": 0,
+            "all_attempts": []
+        }
+    
+    original_salary = original_salary_result["salary_range"]
+    original_avg = (original_salary["min"] + original_salary["max"]) / 2
+    
+    for attempt in range(1, max_attempts + 1):
+        logger.info(f"Attempt {attempt} to improve resume with salary check...")
+        
+        result = improve_resume_with_llm(original_resume, attempt)
+        attempts.append(result)
+        
+        if result["success"]:
+            # Проверяем, улучшилась ли зарплата
+            improved_resume = {
+                "vacancy_nm": result["improved_data"]["improved_vacancy_nm"],
+                "experience": result["improved_data"]["improved_experience"],
+                "key_skills": result["improved_data"]["improved_key_skills"],
+                "locate": result["improved_data"]["improved_locate"]
+            }
+            
+            improved_salary_result = get_salary_range_from_api(improved_resume)
+            
+            if "error" not in improved_salary_result:
+                improved_salary = improved_salary_result["salary_range"]
+                improved_avg = (improved_salary["min"] + improved_salary["max"]) / 2
+                salary_improvement = improved_avg - original_avg
+                
+                logger.info(f"Attempt {attempt}: Salary improvement = {salary_improvement}")
+                
+                # Сохраняем лучшее улучшение
+                if salary_improvement > best_salary_improvement:
+                    best_salary_improvement = salary_improvement
+                    best_improvement = {
+                        "improved_data": result["improved_data"],
+                        "improved_salary": improved_salary,
+                        "salary_improvement": salary_improvement,
+                        "attempt": attempt
+                    }
+                
+                # Если достигли значительного улучшения, можно остановиться
+                if salary_improvement > 10000:  # Порог улучшения в 10000 рублей
+                    logger.info(f"Significant salary improvement achieved on attempt {attempt}")
+                    return {
+                        "success": True,
+                        "improved_data": result["improved_data"],
+                        "improved_salary": improved_salary,
+                        "salary_improvement": salary_improvement,
+                        "total_attempts": attempt,
+                        "all_attempts": attempts,
+                        "final_attempt": attempt,
+                        "found_improvement": True
+                    }
+        
+        time.sleep(2)
+    
+    # Если дошли до конца, возвращаем лучшее улучшение (если есть)
+    if best_improvement and best_salary_improvement > 0:
+        logger.info(f"Best improvement found on attempt {best_improvement['attempt']} with salary improvement {best_salary_improvement}")
+        return {
+            "success": True,
+            "improved_data": best_improvement["improved_data"],
+            "improved_salary": best_improvement["improved_salary"],
+            "salary_improvement": best_salary_improvement,
+            "total_attempts": max_attempts,
+            "all_attempts": attempts,
+            "final_attempt": best_improvement["attempt"],
+            "found_improvement": True
+        }
+    elif best_improvement:
+        # Есть улучшенное резюме, но зарплата не выросла
+        logger.info(f"Resume improved but salary didn't increase")
+        return {
+            "success": True,
+            "improved_data": best_improvement["improved_data"],
+            "improved_salary": best_improvement["improved_salary"],
+            "salary_improvement": best_salary_improvement,
+            "total_attempts": max_attempts,
+            "all_attempts": attempts,
+            "final_attempt": best_improvement["attempt"],
+            "found_improvement": False
+        }
+    else:
+        logger.warning(f"All {max_attempts} attempts failed to improve resume")
+        return {
+            "success": False,
+            "error": f"All {max_attempts} attempts failed to improve resume",
+            "total_attempts": max_attempts,
+            "all_attempts": attempts
+        }
+
+
 @app.get("/accept")
 def list_items():
     """Получение всех резюме из базы данных"""
@@ -375,74 +479,79 @@ def create_item():
         logger.error(f"Database error: {e}")
         return jsonify({"error": "failed to save item"}), 500
 
-#отправка данных в внешний API
+
 @app.post("/salary-range")
 def salary_range():
-    
+    """Получение вилки зарплаты для резюме"""
     payload = request.get_json(silent=True) or {}
-    role = payload.get("role")
-    region = payload.get("region")
-    experience_years = payload.get("experience_years")
-    skills = payload.get("skills", [])
+    vacancy_nm = payload.get("vacancy_nm")
+    locate = payload.get("locate")
+    experience = payload.get("experience")
+    key_skills = payload.get("key_skills", [])
     
-    if not all([role, experience_years, region]):
-        return jsonify({"error": "role, experience_years and region are required"}), 400
+    if not all([vacancy_nm, experience, locate]):
+        return jsonify({"error": "vacancy_nm, experience and locate are required"}), 400
 
-    if isinstance(skills, str):
-        skills_str = [skill.strip() for skill in skills.split(",") if skill.strip()]
-    elif isinstance(skills, list):
-        skills_str = [str(skill).strip() for skill in skills if str(skill).strip()]
-    else:
-        return jsonify({"error": "skills must be a list or comma-separated string"}), 400
-   
+    skills_db = ", ".join(normalize_skills(key_skills))
 
-    api_url = current_app.config.get("SALARY_API_URL")#Проверяется наличие URL внешнего API в конфигурации приложения
-    if not api_url:
-        return jsonify({"error": "external salary API is not configured"}), 503
-        
-
-    resume_payload = {
-        "vacancy_nm": role,
-        "region": region,
-        "experience_years": experience_years,
-        "key_skills": skills_str,
+    resume_data = {
+        "vacancy_nm": vacancy_nm,
+        "locate": locate,
+        "experience": experience,
+        "key_skills": skills_db
     }
-    pprint(resume_payload)
-    headers = {}
-    token = current_app.config.get("SALARY_API_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"  # пример добавления токена
 
-    try:
-        response = requests.post(api_url+"/api/predict", json=resume_payload, headers=headers, timeout=10)#*
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        current_app.logger.warning("salary API returned error: %s", exc)
-        return jsonify({"error": "salary API error", "details": str(exc)}), 502
-    except requests.RequestException as exc:
-        current_app.logger.exception("salary API unreachable: %s", exc)
-        return jsonify({"error": "salary API unreachable"}), 502
+    result = get_salary_range_from_api(resume_data)
+    
+    if "error" in result:
+        return jsonify({"error": result["error"], "details": result.get("details", "")}), 502
 
-    try:
-        result = response.json()
-    except ValueError:
-        current_app.logger.error("salary API returned non-JSON payload")
-        return jsonify({"error": "salary API returned invalid data"}), 502
+    return jsonify(result)
 
-    return jsonify(
-        {
-            
-            "salary_range": {
-                "min": result.get("min"),
-                "max": result.get("max")
 
-            },       
+@app.post("/improve-resume")
+def improve_resume():
+    """Улучшение резюме с помощью LLM с автоматическими повторными попытками"""
+    payload = request.get_json(silent=True) or {}
+    vacancy_nm = payload.get("vacancy_nm")
+    experience = payload.get("experience")
+    key_skills = payload.get("key_skills")
+    locate = payload.get("locate")
+    max_attempts = payload.get("max_attempts", current_app.config.get("MAX_LLM_ATTEMPTS", 15))
+    
+    if not all([vacancy_nm, experience, locate]):
+        return jsonify({"error": "vacancy_nm, experience and locate are required"}), 400
+
+    skills_db = ", ".join(normalize_skills(key_skills))
+
+    resume_data = {
+        "vacancy_nm": vacancy_nm,
+        "experience": experience,
+        "key_skills": skills_db,
+        "locate": locate
+    }
+
+    result = improve_resume_with_retry(resume_data, max_attempts)
+    
+    if not result["success"]:
+        return jsonify({"error": result["error"]}), 500
+
+    response_data = {
+        "success": True,
+        "original_resume": resume_data,
+        "improved_resume": result["improved_data"],
+        "attempts_info": {
+            "total_attempts": result["total_attempts"],
+            "final_attempt": result["final_attempt"]
         }
-    )
+    }
+    
+    if payload.get("verbose", False):
+        response_data["all_attempts"] = result["all_attempts"]
+    
+    return jsonify(response_data)
 
 
-
-#рекомендации по улучшению резюме
 @app.post("/improve-and-compare")
 def improve_and_compare():
     """Улучшение резюме и сравнение зарплат до и после с повторными попытками"""
@@ -466,64 +575,49 @@ def improve_and_compare():
         "locate": locate
     }
 
-    #  Получаем исходную зарплату
+    # Получаем исходную зарплату
     salary_result = get_salary_range_from_api(original_resume)
     if "error" in salary_result:
-         return jsonify({"error": salary_result["error"], "details": salary_result.get("details", "")}), 502
+        return jsonify({"error": salary_result["error"], "details": salary_result.get("details", "")}), 502
 
     original_salary = salary_result["salary_range"]
 
-    # Улучшаем резюме с повторными попытками
-    improvement_result = improve_resume_with_retry(original_resume, max_attempts)
+    # Улучшаем резюме с проверкой зарплаты после каждого улучшения
+    improvement_result = improve_resume_with_salary_check(original_resume, max_attempts)
+    
     if not improvement_result["success"]:
         return jsonify({"error": improvement_result["error"]}), 500
 
     improved_data = improvement_result["improved_data"]
-
-    # Создаем улучшенное резюме для проверки зарплаты
-    improved_resume = {
-        "vacancy_nm": improved_data["improved_vacancy_nm"],
-        "experience": improved_data["improved_experience"],
-        "key_skills": improved_data["improved_key_skills"],
-        "locate": improved_data["improved_locate"]
-    }
-
-    # Получаем зарплату для улучшенного резюме
-    improved_salary_result = get_salary_range_from_api(improved_resume)
-    if "error" in improved_salary_result:
-        return jsonify({"error": improved_salary_result["error"], "details": improved_salary_result.get("details", "")}), 502
-
-    improved_salary = improved_salary_result["salary_range"]
+    improved_salary = improvement_result.get("improved_salary", {})
+    salary_improvement = improvement_result.get("salary_improvement", 0)
+    found_improvement = improvement_result.get("found_improvement", False)
 
     # Сравниваем результаты и определяем успешность
     original_avg = (original_salary["min"] + original_salary["max"]) / 2
-    improved_avg = (improved_salary["min"] + improved_salary["max"]) / 2
-    salary_difference = improved_avg - original_avg
+    improved_avg = (improved_salary.get("min", 0) + improved_salary.get("max", 0)) / 2
     
-    is_successful = salary_difference > 0
+    # Успешность определяется разницей зарплат
+    is_successful = salary_improvement > 0
 
     return jsonify({
-        # "success": is_successful,
+        "success": is_successful,
+        "found_improvement": found_improvement,
         "salary_comparison": {
             "original_salary": original_salary,
-            # "improved_salary": improved_salary,
-        #     "salary_difference": round(salary_difference, 2),
-        #     "improvement_percentage": round((salary_difference / original_avg) * 100, 2) if original_avg > 0 else 0
-         },
-        # "original_resume": original_resume,
-        # "improved_resume": improved_data,
+            "improved_salary": improved_salary,
+            "salary_difference": round(salary_improvement, 2),
+            "improvement_percentage": round((salary_improvement / original_avg) * 100, 2) if original_avg > 0 else 0
+        },
+        "original_resume": original_resume,
+        "improved_resume": improved_data,
         "recommendations": improved_data.get("recommendations", []),
-        # "attempts_info": {
-        #     "total_attempts": improvement_result["total_attempts"],
-        #     "final_attempt": improvement_result["final_attempt"]
-        # }
+        "attempts_info": {
+            "total_attempts": improvement_result["total_attempts"],
+            "final_attempt": improvement_result["final_attempt"],
+            "actual_improvement_attempt": improvement_result.get("final_attempt", improvement_result["total_attempts"])
+        }
     })
-
-
-@app.get("/health")
-def health():
-    return jsonify({"status": "ok"})
-
 
 if __name__ == "__main__":
     create_tables()
