@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from  pprint import pprint
+
 from flask import Flask, Blueprint, current_app, jsonify, request
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.exc import SQLAlchemyError
@@ -12,6 +14,7 @@ app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"
+app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
 db = SQLAlchemy(app)
 
 #создание бд 
@@ -99,12 +102,13 @@ def salary_range():
         skills_str = [str(skill).strip() for skill in skills if str(skill).strip()]
     else:
         return jsonify({"error": "skills must be a list or comma-separated string"}), 400
+   
 
     api_url = current_app.config.get("SALARY_API_URL")#Проверяется наличие URL внешнего API в конфигурации приложения
     if not api_url:
         return jsonify({"error": "external salary API is not configured"}), 503
         
-
+    #print(role,region,experience_years,skills_str)
 
     resume_payload = {
         "vacancy_nm": role,
@@ -112,9 +116,11 @@ def salary_range():
         "experience_years": experience_years,
         "key_skills": skills_str,
     }
-    
+    pprint(resume_payload)
     headers = {}
-    
+    token = current_app.config.get("SALARY_API_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"  # пример добавления токена
 
     try:
         response = requests.post(api_url+"/api/predict", json=resume_payload, headers=headers, timeout=10)#*
