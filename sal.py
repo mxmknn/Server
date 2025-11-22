@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import Flask, jsonify, request
+from flask import Flask, Blueprint, current_app, jsonify, request
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.exc import SQLAlchemyError
 from flask import Blueprint, current_app, jsonify, request
@@ -11,7 +11,7 @@ import os
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["SALARY_API_URL"] = os.getenv("SALARY_API_URL")
+app.config["SALARY_API_URL"] = "http://case-1.hack.prodcontest.ru:8082"
 app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
 db = SQLAlchemy(app)
 
@@ -24,7 +24,7 @@ class Item(db.Model):
     region = db.Column(db.String(120), nullable=False)
 
 
-    def to_dict(self) -> dict[str, str | int]:
+    def to_dict(self) -> dict[str, str | int | list[str]]:
         return {"id": self.id, "role": self.role, "experience_years": self.experience_years, "skills": self.skills, "region": self.region}
 
 
@@ -47,20 +47,37 @@ def create_item():
     experience_years = payload.get("experience_years")
     skills = payload.get("skills")
     region = payload.get("region")
-    if not role or not skills or not region or not experience_years:
+    
+    if not all([role, region, experience_years]):
         return jsonify({"error": "not all data entered"}), 400
-    #if experience is None and not isinstance(experience, int) or experience < 0:
-        #return jsonify({"error": "experience must be a number or less than zero experience"}), 400
-
-    item = Item(role=role, experience_years=experience_years, skills=skills, region=region)
-    db.session.add(item)
+    
+    if isinstance(skills, str):
+        skills_str = [skill.strip() for skill in skills.split(",") if skill.strip()]
+    elif isinstance(skills, list):
+        skills_str = [str(skill).strip() for skill in skills if str(skill).strip()]
+    else:
+        return jsonify({"error": "skills must be a list or comma-separated string"}), 400
+    
+    
+    skills_db = ", ".join(skills_str)
+    
     try:
+        item = Item(
+            role=role, 
+            experience_years=experience_years, 
+            skills=skills_db,  
+            region=region
+        )
+        db.session.add(item)
         db.session.commit()
-    except SQLAlchemyError:
+        
+        item_dict = item.to_dict()
+        item_dict["skills"] = skills_str  
+        return jsonify(item_dict), 201
+    except Exception as e:
         db.session.rollback()
         return jsonify({"error": "failed to save item"}), 500
 
-    return jsonify(item.to_dict()), 201
 
 @app.post("/salary-range")
 def salary_range():
@@ -70,16 +87,17 @@ def salary_range():
     region = payload.get("region")
     experience_years = payload.get("experience_years")
     skills = payload.get("skills", [])
-
-    if not role or  not experience_years  or not region :
+    
+    if not all([role, experience_years, region]):
         return jsonify({"error": "role, experience_years and region are required"}), 400
 
     if isinstance(skills, str):
-        skills_list = [skill.strip() for skill in skills.split(",") if skill.strip()]
+        skills_str = [skill.strip() for skill in skills.split(",") if skill.strip()]
     elif isinstance(skills, list):
-        skills_list = [str(skill).strip() for skill in skills if str(skill).strip()]
+        skills_str = [str(skill).strip() for skill in skills if str(skill).strip()]
     else:
         return jsonify({"error": "skills must be a list or comma-separated string"}), 400
+    skills_db = ", ".join(skills_str)
 
     api_url = current_app.config.get("SALARY_API_URL")#Проверяется наличие URL внешнего API в конфигурации приложения
     if not api_url:
@@ -89,7 +107,7 @@ def salary_range():
         "role": role,
         "region": region,
         "experience_years": experience_years,
-        "skills": skills_list,
+        "skills": skills_db,
     }
     headers = {}
     token = current_app.config.get("SALARY_API_TOKEN")
@@ -97,7 +115,7 @@ def salary_range():
         headers["Authorization"] = f"Bearer {token}"  # пример добавления токена
 
     try:
-        response = requests.post(api_url, json=resume_payload, headers=headers, timeout=5)#*
+        response = requests.post(api_url, json=resume_payload, headers=headers, timeout=10)#*
         response.raise_for_status()
     except requests.HTTPError as exc:
         current_app.logger.warning("salary API returned error: %s", exc)
@@ -107,7 +125,7 @@ def salary_range():
         return jsonify({"error": "salary API unreachable"}), 502
 
     try:
-        result = response.json()#коректен ли запрос
+        result = response.json()
     except ValueError:
         current_app.logger.error("salary API returned non-JSON payload")
         return jsonify({"error": "salary API returned invalid data"}), 502
@@ -117,10 +135,9 @@ def salary_range():
             #"resume": resume_payload,
             "salary_range": {
                 "min": result.get("min_salary"),
-                "max": result.get("max_salary"),
-            },
-            #recommendations": result.get("recommendations", []),#Рекомендациями из внешнего API
-            "raw_response": result,
+                "max": result.get("max_salary")
+
+            },       
         }
     )
 
