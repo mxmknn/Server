@@ -115,7 +115,7 @@ def salary_range():
         headers["Authorization"] = f"Bearer {token}"  # пример добавления токена
 
     try:
-        response = requests.post(api_url, json=resume_payload, headers=headers, timeout=10)#*
+        response = requests.post(api_url+"/api/predict", json=resume_payload, headers=headers, timeout=10)#*
         response.raise_for_status()
     except requests.HTTPError as exc:
         current_app.logger.warning("salary API returned error: %s", exc)
@@ -134,8 +134,8 @@ def salary_range():
         {
             #"resume": resume_payload,
             "salary_range": {
-                "min": result.get("min_salary"),
-                "max": result.get("max_salary")
+                "min": result.get("min"),
+                "max": result.get("max")
 
             },       
         }
