@@ -137,8 +137,8 @@ def salary_range():
         {
             
             "salary_range": {
-                "min": result.get("min"),
-                "max": result.get("max")
+                "min": result.get("max"),
+                "max": result.get("min")
 
             },       
         }
