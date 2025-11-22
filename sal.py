@@ -504,20 +504,20 @@ def improve_and_compare():
     is_successful = salary_difference > 0
 
     return jsonify({
-        "success": is_successful,
+        # "success": is_successful,
         "salary_comparison": {
             "original_salary": original_salary,
-            "improved_salary": improved_salary,
-            "salary_difference": round(salary_difference, 2),
-            "improvement_percentage": round((salary_difference / original_avg) * 100, 2) if original_avg > 0 else 0
-        },
-        "original_resume": original_resume,
-        "improved_resume": improved_data,
+            # "improved_salary": improved_salary,
+        #     "salary_difference": round(salary_difference, 2),
+        #     "improvement_percentage": round((salary_difference / original_avg) * 100, 2) if original_avg > 0 else 0
+         },
+        # "original_resume": original_resume,
+        # "improved_resume": improved_data,
         "recommendations": improved_data.get("recommendations", []),
-        "attempts_info": {
-            "total_attempts": improvement_result["total_attempts"],
-            "final_attempt": improvement_result["final_attempt"]
-        }
+        # "attempts_info": {
+        #     "total_attempts": improvement_result["total_attempts"],
+        #     "final_attempt": improvement_result["final_attempt"]
+        # }
     })
 
 
@@ -557,5 +557,4 @@ def health():
 
 if __name__ == "__main__":
     create_tables()
-    app.run(host="0.0.0.0", port=5000)
-    
+    app.run(host="0.0.0.0", port=5001)
