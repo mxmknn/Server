@@ -132,7 +132,7 @@ def salary_range():
 
     return jsonify(
         {
-            #"resume": resume_payload,
+            
             "salary_range": {
                 "min": result.get("min"),
                 "max": result.get("max")
