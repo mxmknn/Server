@@ -15,7 +15,7 @@ app.config["SALARY_API_URL"] = "http://case-1.hack.prodcontest.ru:8082"
 app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
 db = SQLAlchemy(app)
 
-
+#создание бд 
 class Item(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     role = db.Column(db.String(120), nullable=False)
@@ -28,18 +28,20 @@ class Item(db.Model):
         return {"id": self.id, "role": self.role, "experience_years": self.experience_years, "skills": self.skills, "region": self.region}
 
 
+#cоздание таблицы
 def create_tables() -> None:
     """Ensure tables exist before the first request hits the app."""
     with app.app_context():
         db.create_all()
 
 
+#получение данных
 @app.get("/accept")
 def list_items():
     items = Item.query.order_by(Item.id.asc()).all()
     return jsonify([item.to_dict() for item in items])
 
-
+#отправка данных
 @app.post("/send")
 def create_item():
     payload = request.get_json(silent=True) or {}
@@ -79,6 +81,7 @@ def create_item():
         return jsonify({"error": "failed to save item"}), 500
 
 
+#отправка данных в внешний API
 @app.post("/salary-range")
 def salary_range():
     
@@ -142,12 +145,12 @@ def salary_range():
     )
 
 
-
+#проверка работает ли бд
 @app.get("/health")
 def health():
     return jsonify({"status": "ok"})
 
-
+#запуск приложения
 if __name__ == "__main__":
     # Ensure tables are created before serving requests
     create_tables()
