@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import Flask, current_app, jsonify, request
+
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.exc import SQLAlchemyError
 import requests
@@ -9,14 +9,18 @@ import json
 import re
 import time
 import logging
+from  pprint import pprint
+from flask import Flask, Blueprint, current_app, jsonify, request
+import requests
+
 
 # Configure and initialize Flask + SQLite
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"
+app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"# API
 app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
-app.config["OLLAMA_URL"] = "http://localhost:11434/api/generate"
+app.config["OLLAMA_URL"] = "http://localhost:11434/api/generate"#ии
 app.config["OLLAMA_MODEL"] = "gemma3:4b"
 app.config["MAX_LLM_ATTEMPTS"] = 15
 db = SQLAlchemy(app)
@@ -25,7 +29,7 @@ db = SQLAlchemy(app)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-
+#объекты базы данных
 class Item(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     vacancy_nm = db.Column(db.String(120), nullable=False)
@@ -371,79 +375,74 @@ def create_item():
         logger.error(f"Database error: {e}")
         return jsonify({"error": "failed to save item"}), 500
 
-
+#отправка данных в внешний API
 @app.post("/salary-range")
 def salary_range():
-    """Получение вилки зарплаты для резюме"""
+    
     payload = request.get_json(silent=True) or {}
-    vacancy_nm = payload.get("vacancy_nm")
-    locate = payload.get("locate")
-    experience = payload.get("experience")
-    key_skills = payload.get("key_skills", [])
+    role = payload.get("role")
+    region = payload.get("region")
+    experience_years = payload.get("experience_years")
+    skills = payload.get("skills", [])
     
-    if not all([vacancy_nm, experience, locate]):
-        return jsonify({"error": "vacancy_nm, experience and locate are required"}), 400
+    if not all([role, experience_years, region]):
+        return jsonify({"error": "role, experience_years and region are required"}), 400
 
-    skills_db = ", ".join(normalize_skills(key_skills))
+    if isinstance(skills, str):
+        skills_str = [skill.strip() for skill in skills.split(",") if skill.strip()]
+    elif isinstance(skills, list):
+        skills_str = [str(skill).strip() for skill in skills if str(skill).strip()]
+    else:
+        return jsonify({"error": "skills must be a list or comma-separated string"}), 400
+   
 
-    resume_data = {
-        "vacancy_nm": vacancy_nm,
-        "locate": locate,
-        "experience": experience,
-        "key_skills": skills_db
+    api_url = current_app.config.get("SALARY_API_URL")#Проверяется наличие URL внешнего API в конфигурации приложения
+    if not api_url:
+        return jsonify({"error": "external salary API is not configured"}), 503
+        
+
+    resume_payload = {
+        "vacancy_nm": role,
+        "region": region,
+        "experience_years": experience_years,
+        "key_skills": skills_str,
     }
+    pprint(resume_payload)
+    headers = {}
+    token = current_app.config.get("SALARY_API_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"  # пример добавления токена
 
-    result = get_salary_range_from_api(resume_data)
-    
-    if "error" in result:
-        return jsonify({"error": result["error"], "details": result.get("details", "")}), 502
+    try:
+        response = requests.post(api_url+"/api/predict", json=resume_payload, headers=headers, timeout=10)#*
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        current_app.logger.warning("salary API returned error: %s", exc)
+        return jsonify({"error": "salary API error", "details": str(exc)}), 502
+    except requests.RequestException as exc:
+        current_app.logger.exception("salary API unreachable: %s", exc)
+        return jsonify({"error": "salary API unreachable"}), 502
 
-    return jsonify(result)
+    try:
+        result = response.json()
+    except ValueError:
+        current_app.logger.error("salary API returned non-JSON payload")
+        return jsonify({"error": "salary API returned invalid data"}), 502
 
+    return jsonify(
+        {
+            
+            "salary_range": {
+                "min": result.get("min"),
+                "max": result.get("max")
 
-@app.post("/improve-resume")
-def improve_resume():
-    """Улучшение резюме с помощью LLM с автоматическими повторными попытками"""
-    payload = request.get_json(silent=True) or {}
-    vacancy_nm = payload.get("vacancy_nm")
-    experience = payload.get("experience")
-    key_skills = payload.get("key_skills")
-    locate = payload.get("locate")
-    max_attempts = payload.get("max_attempts", current_app.config.get("MAX_LLM_ATTEMPTS", 15))
-    
-    if not all([vacancy_nm, experience, locate]):
-        return jsonify({"error": "vacancy_nm, experience and locate are required"}), 400
-
-    skills_db = ", ".join(normalize_skills(key_skills))
-
-    resume_data = {
-        "vacancy_nm": vacancy_nm,
-        "experience": experience,
-        "key_skills": skills_db,
-        "locate": locate
-    }
-
-    result = improve_resume_with_retry(resume_data, max_attempts)
-    
-    if not result["success"]:
-        return jsonify({"error": result["error"]}), 500
-
-    response_data = {
-        "success": True,
-        "original_resume": resume_data,
-        "improved_resume": result["improved_data"],
-        "attempts_info": {
-            "total_attempts": result["total_attempts"],
-            "final_attempt": result["final_attempt"]
+            },       
         }
-    }
-    
-    if payload.get("verbose", False):
-        response_data["all_attempts"] = result["all_attempts"]
-    
-    return jsonify(response_data)
+    )
 
 
+
+#рекомендации по улучшению резюме
 @app.post("/improve-and-compare")
 def improve_and_compare():
     """Улучшение резюме и сравнение зарплат до и после с повторными попытками"""
@@ -467,10 +466,10 @@ def improve_and_compare():
         "locate": locate
     }
 
-    # Получаем исходную зарплату
+    #  Получаем исходную зарплату
     salary_result = get_salary_range_from_api(original_resume)
     if "error" in salary_result:
-        return jsonify({"error": salary_result["error"], "details": salary_result.get("details", "")}), 502
+         return jsonify({"error": salary_result["error"], "details": salary_result.get("details", "")}), 502
 
     original_salary = salary_result["salary_range"]
 
@@ -523,36 +522,7 @@ def improve_and_compare():
 
 @app.get("/health")
 def health():
-    """Проверка здоровья приложения"""
-    try:
-        db.session.execute("SELECT 1")
-        db_status = "ok"
-    except Exception as e:
-        db_status = f"error: {str(e)}"
-
-    llm_test = call_llm_model("Ответь 'OK'")
-    llm_status = "ok" if llm_test and "OK" in llm_test else "error"
-
-    test_data = {
-        "vacancy_nm": "test",
-        "experience": "3 года", 
-        "key_skills": "Python, SQL", 
-        "locate": "Москва"
-    }
-    api_test = get_salary_range_from_api(test_data)
-    api_status = "ok" if "salary_range" in api_test else f"error: {api_test.get('error', 'unknown')}"
-
-    return jsonify({
-        "status": "ok",
-        "services": {
-            "database": db_status,
-            "llm": llm_status,
-            "salary_api": api_status
-        },
-        "config": {
-            "max_llm_attempts": current_app.config.get("MAX_LLM_ATTEMPTS", 15)
-        }
-    })
+    return jsonify({"status": "ok"})
 
 
 if __name__ == "__main__":
