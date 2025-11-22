@@ -479,7 +479,7 @@ def create_item():
         logger.error(f"Database error: {e}")
         return jsonify({"error": "failed to save item"}), 500
 
-
+#ходим в API
 @app.post("/salary-range")
 def salary_range():
     
@@ -544,7 +544,7 @@ def salary_range():
         }
     )
 
-#отправка данных в внешний API
+
 @app.post("/improve-resume")
 def improve_resume():
     """Улучшение резюме с помощью LLM с автоматическими повторными попытками"""
