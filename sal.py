@@ -9,6 +9,7 @@ import json
 import re
 import time
 import logging
+from functools import lru_cache
 # Импортируем маршруты
 from routes import routes_bp
 
@@ -20,7 +21,7 @@ app.config["SALARY_API_URL"] = "http://case-2.hack.prodcontest.ru:8082"
 app.config["SALARY_API_TOKEN"] = os.getenv("SALARY_API_TOKEN")
 app.config["OLLAMA_URL"] = "http://localhost:11434/api/generate"
 app.config["OLLAMA_MODEL"] = "gemma3:4b"
-app.config["MAX_LLM_ATTEMPTS"] = 15
+app.config["MAX_LLM_ATTEMPTS"] = 3
 db = SQLAlchemy(app)
 
 # Регистрируем маршруты
@@ -47,6 +48,8 @@ class Item(db.Model):
             "locate": self.locate
         }
 
+_experience_cache = {}
+_skills_cache = {}
 
 def create_tables() -> None:
     """Ensure tables exist before the first request hits the app."""
@@ -55,7 +58,7 @@ def create_tables() -> None:
 
 
 def call_llm_model(prompt: str, temperature: float = 0.7) -> str:
-    """Вызов LLM модели Ollama"""
+    """Вызов LLM модели Ollama с оптимизацией"""
     ollama_url = current_app.config.get("OLLAMA_URL")
     model_name = current_app.config.get("OLLAMA_MODEL")
     
@@ -67,77 +70,58 @@ def call_llm_model(prompt: str, temperature: float = 0.7) -> str:
         "prompt": prompt,
         "stream": False,
         "options": {
-            "temperature": temperature,
+            "temperature": min(temperature, 1.0),  # Гарантируем корректный диапазон
             "top_p": 0.9,
-            "top_k": 40,
-            "num_predict": 2000
+            "top_k": 20,
+            "num_predict": 800  # Уменьшено для ускорения
         }
     }
 
     try:
-        response = requests.post(ollama_url, json=payload, timeout=120)
+        # Уменьшен таймаут
+        response = requests.post(ollama_url, json=payload, timeout=60)
         response.raise_for_status()
         result = response.json()
-        return result['response']
+        return result.get('response')
     except requests.HTTPError as exc:
-        current_app.logger.warning("LLM API returned error: %s", exc)
+        current_app.logger.warning("LLM API error: %s", exc)
         return None
     except requests.RequestException as exc:
-        current_app.logger.exception("LLM API unreachable: %s", exc)
+        current_app.logger.warning("LLM API unreachable: %s", exc)
         return None
 
 
 def improve_resume_with_llm(resume_data: dict, attempt: int = 1) -> dict:
-    """Улучшение резюме с помощью LLM с повторными попытками"""
+    """Улучшение резюме с помощью LLM с оптимизацией"""
     
+    # Сокращенный список стратегий для ускорения
     strategies = [
         "Сделай умеренные улучшения, сохраняя реалистичность.",
-        "Сосредоточься на повышении уровня должности и профессиональных формулировках.",
-        "Добавь современные технологии и расширь список навыков.",
-        "Сделай более агрессивные улучшения для максимального эффекта.",
-        "Попробуй креативный подход с нестандартными формулировками.",
-        "Улучши формулировки опыта работы, сделай их более результативными.",
-        "Добавь специализированные навыки для конкретной индустрии.",
-        "Сосредоточься на управленческих и лидерских качествах.",
-        "Добавь международный опыт и знания языков.",
-        "Улучши технические навыки и инструменты.",
-        "Сделай акцент на проектах и достижениях.",
-        "Добавь сертификаты и дополнительное образование.",
-        "Улучши soft skills и межличностные навыки.",
-        "Сосредоточься на цифровой трансформации и инновациях.",
-        "Добавь экспертизу в конкретных методологиях и фреймворках."
+        "Сосредоточься на повышении уровня должности.",
+        "Добавь современные технологии и расширь навыки.",
+        "Сделай более агрессивные улучшения.",
+        "Улучши формулировки опыта работы.",
     ]
     
     strategy = strategies[min(attempt - 1, len(strategies) - 1)]
     
-    prompt = f"""
-Ты - профессиональный HR-консультант. {strategy}
+    # Оптимизированный промпт
+    prompt = f"""Ты - HR-консультант. {strategy}
 
-Исходные данные резюме:
+Данные:
 - Должность: {resume_data['vacancy_nm']}
-- Опыт работы: {resume_data['experience']}
-- Ключевые навыки: {resume_data['key_skills']}
+- Опыт: {resume_data['experience']}
+- Навыки: {resume_data['key_skills']}
 - Регион: {resume_data['locate']}
 
-Верни ТОЛЬКО JSON в формате:
+Верни JSON:
 {{
-    "improved_vacancy_nm": "улучшенная должность",
-    "improved_experience": "улучшенный опыт работы в годах (например: '5 лет', '3 года', '1 год')",
-    "improved_key_skills": "улучшенные навыки через запятую",
-    "improved_locate": "улучшенный регион",
-    "recommendations": [
-        "рекомендация 1 по улучшению",
-        "рекомендация 2 по улучшению", 
-        "рекомендация 3 по улучшению",
-        "рекомендация 4 по улучшению",
-        "рекомендация 5 по улучшению"
-    ]
-}}
-
-ВАЖНО: В improved_experience должно быть указано количество лет опыта (например: '5 лет', '3 года', '1 год').
-Рекомендации должны быть конкретными и полезными для повышения зарплаты.
-Не добавляй никаких комментариев или дополнительного текста!
-"""
+    "improved_vacancy_nm": "должность",
+    "improved_experience": "опыт в годах",
+    "improved_key_skills": "навыки через запятую",
+    "improved_locate": "регион",
+    "recommendations": ["рекомендация 1", "рекомендация 2", "рекомендация 3"]
+}}"""
 
     temperature = 0.3 + (attempt * 0.05)
     llm_response = call_llm_model(prompt, min(temperature, 1.0))
@@ -145,33 +129,42 @@ def improve_resume_with_llm(resume_data: dict, attempt: int = 1) -> dict:
     if not llm_response:
         return {"success": False, "error": "LLM service unavailable", "attempt": attempt}
 
+    # Оптимизированная обработка ответа
     try:
-        cleaned = re.sub(r'```json|```', '', llm_response).strip()
-        json_match = re.search(r'\{[^{}]*(?:[^{}]*\{[^{}]*\}[^{}]*)*[^{}]*\}', cleaned, re.DOTALL)
+        # Быстрая очистка ответа
+        cleaned = llm_response.replace('```json', '').replace('```', '').strip()
         
-        if json_match:
-            json_str = json_match.group()
+        # Поиск JSON с оптимизацией
+        start_idx = cleaned.find('{')
+        end_idx = cleaned.rfind('}')
+        
+        if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+            json_str = cleaned[start_idx:end_idx+1]
             data = json.loads(json_str)
             
-            required_fields = ['improved_vacancy_nm', 'improved_experience', 'improved_key_skills', 'improved_locate', 'recommendations']
-            if all(field in data for field in required_fields):
+            # Быстрая проверка обязательных полей
+            required_fields = {'improved_vacancy_nm', 'improved_experience', 
+                             'improved_key_skills', 'improved_locate', 'recommendations'}
+            
+            if required_fields.issubset(data.keys()):
                 return {
                     "success": True,
                     "improved_data": data,
                     "attempt": attempt,
                     "strategy": strategy
                 }
-    except Exception as e:
-        current_app.logger.error(f"Failed to parse LLM response on attempt {attempt}: {e}")
-        current_app.logger.error(f"LLM response was: {llm_response}")
+                
+    except (json.JSONDecodeError, KeyError) as e:
+        current_app.logger.warning(f"JSON parse error on attempt {attempt}: {e}")
 
     return {"success": False, "error": "Failed to parse LLM response", "attempt": attempt}
 
 
+
 def improve_resume_with_retry(resume_data: dict, max_attempts: int = None) -> dict:
-    """Улучшение резюме с повторными попытками до успеха"""
+    """Улучшение резюме с оптимизированными повторными попытками"""
     if max_attempts is None:
-        max_attempts = current_app.config.get("MAX_LLM_ATTEMPTS", 15)
+        max_attempts = current_app.config.get("MAX_LLM_ATTEMPTS", 3)  # Уменьшено
     
     attempts = []
     
@@ -182,7 +175,7 @@ def improve_resume_with_retry(resume_data: dict, max_attempts: int = None) -> di
         attempts.append(result)
         
         if result["success"]:
-            logger.info(f"Successfully improved resume on attempt {attempt}")
+            logger.info(f"Success on attempt {attempt}")
             return {
                 "success": True,
                 "improved_data": result["improved_data"],
@@ -191,62 +184,59 @@ def improve_resume_with_retry(resume_data: dict, max_attempts: int = None) -> di
                 "final_attempt": attempt
             }
         
-        time.sleep(2)
+        # Уменьшена задержка между попытками
+        if attempt < max_attempts:  # Не ждем после последней попытки
+            time.sleep(1)
     
     logger.warning(f"All {max_attempts} attempts failed")
     return {
         "success": False,
-        "error": f"All {max_attempts} attempts failed to improve resume",
+        "error": f"All {max_attempts} attempts failed",
         "total_attempts": max_attempts,
         "all_attempts": attempts
     }
 
 
-def extract_years_from_experience(experience) -> int:
-    """Извлекает количество лет опыта из текстового описания"""
+def extract_years_from_experience(experience: str) -> int:
+    """Оптимизированное извлечение лет опыта с кэшированием"""
     if not experience:
         return 0
     
-    # Если experience уже является числом, возвращаем его
-    if isinstance(experience, (int, float)):
-        return int(experience)
+    # Используем кэш для повторяющихся запросов
+    cache_key = experience.lower().strip()
+    if cache_key in _experience_cache:
+        return _experience_cache[cache_key]
         
-    # Преобразуем в строку, если это не строка
-    experience = str(experience)
-    experience_lower = experience.lower().strip()
+    experience_lower = cache_key
     
-    # Поиск чисел в тексте
+    # Быстрый поиск чисел
     numbers = re.findall(r'\d+', experience_lower)
     if numbers:
-        return int(numbers[0])
+        result = int(numbers[0])
+        _experience_cache[cache_key] = result
+        return result
     
-    # Поиск по ключевым словам
-    if any(word in experience_lower for word in ['нет', 'без', 'no', 'не было', 'без опыта', 'стажер', 'intern']):
-        return 0
-    elif any(word in experience_lower for word in ['менее года', 'меньше года', 'полгода', '0.5']):
-        return 0
-    elif any(word in experience_lower for word in ['год', '1 год', '1-2']):
-        return 1
-    elif any(word in experience_lower for word in ['2 года', '2-3', '1-3']):
-        return 2
-    elif any(word in experience_lower for word in ['3 года', '3-4', '2-4']):
-        return 3
-    elif any(word in experience_lower for word in ['4 года', '4-5', '3-5']):
-        return 4
-    elif any(word in experience_lower for word in ['5 лет', '5-6', '4-6']):
-        return 5
-    elif any(word in experience_lower for word in ['6 лет', '6-7', '5-7']):
-        return 6
-    elif any(word in experience_lower for word in ['7 лет', '7-8', '6-8']):
-        return 7
-    elif any(word in experience_lower for word in ['8 лет', '8-9', '7-9']):
-        return 8
-    elif any(word in experience_lower for word in ['9 лет', '9-10', '8-10']):
-        return 9
-    elif any(word in experience_lower for word in ['10+', 'более 10', 'свыше 10']):
-        return 10
-    else:
-        return 3  # Значение по умолчанию
+    # Оптимизированные проверки ключевых слов
+    keyword_mapping = {
+        '0': 0,'нет': 0, 'без': 0, 'no': 0, 'не было': 0, 'без опыта': 0, 
+        'стажер': 0, 'intern': 0, 'менее года': 0, 'меньше года': 0,
+        'полгода': 0, '0.5': 0, 'год': 1, '1 год': 1, '1-2': 1,
+        '2 года': 2, '2-3': 2, '1-3': 2, '3 года': 3, '3-4': 3,
+        '2-4': 3, '4 года': 4, '4-5': 4, '3-5': 4, '5 лет': 5,
+        '5-6': 5, '4-6': 5, '6 лет': 6, '6-7': 6, '5-7': 6,
+        '7 лет': 7, '7-8': 7, '6-8': 7, '8 лет': 8, '8-9': 8,
+        '7-9': 8, '9 лет': 9, '9-10': 9, '8-10': 9, '10+': 10,
+        'более 10': 10, 'свыше 10': 10
+    }
+    
+    for keyword, years in keyword_mapping.items():
+        if keyword in experience_lower:
+            _experience_cache[cache_key] = years
+            return years
+    
+    result = 3  # Значение по умолчанию
+    _experience_cache[cache_key] = result
+    return result
 
 
 def normalize_experience(experience: str) -> str:
@@ -263,14 +253,26 @@ def normalize_experience(experience: str) -> str:
         return "moreThan6"
 
 
-def normalize_skills(skills: str) -> list[str]:
-    """Нормализация навыков в список"""
-    if isinstance(skills, list):
-        return [str(skill).strip() for skill in skills if str(skill).strip()]
-    elif isinstance(skills, str):
-        return [skill.strip() for skill in skills.split(",") if skill.strip()]
-    else:
+def normalize_skills(skills_input) -> list[str]:
+    """Оптимизированная нормализация навыков с кэшированием"""
+    if not skills_input:
         return []
+    
+    # Кэширование для одинаковых входных данных
+    cache_key = str(skills_input)
+    if cache_key in _skills_cache:
+        return _skills_cache[cache_key]
+    
+    if isinstance(skills_input, list):
+        result = [str(skill).strip() for skill in skills_input if str(skill).strip()]
+    elif isinstance(skills_input, str):
+        result = [skill.strip() for skill in skills_input.split(",") if skill.strip()]
+    else:
+        result = []
+    
+    _skills_cache[cache_key] = result
+    return result
+
 
 
 def get_salary_range_from_api(resume_data: dict) -> dict:
@@ -303,7 +305,7 @@ def get_salary_range_from_api(resume_data: dict) -> dict:
             f"{api_url}/api/predict", 
             json=resume_payload, 
             headers=headers, 
-            timeout=30
+            timeout=15
         )
         
         logger.info(f"Response status: {response.status_code}")
@@ -343,15 +345,15 @@ def get_salary_range_from_api(resume_data: dict) -> dict:
 
 
 def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = None) -> dict:
-    """Улучшение резюме с проверкой зарплаты после каждого успешного улучшения"""
+    """Оптимизированное улучшение с проверкой зарплаты"""
     if max_attempts is None:
-        max_attempts = current_app.config.get("MAX_LLM_ATTEMPTS", 15)
+        max_attempts = current_app.config.get("MAX_LLM_ATTEMPTS", 3)  # Уменьшено
     
     attempts = []
     best_improvement = None
     best_salary_improvement = 0
     
-    # Получаем исходную зарплату
+    # Получаем исходную зарплату один раз
     original_salary_result = get_salary_range_from_api(original_resume)
     if "error" in original_salary_result:
         return {
@@ -365,13 +367,13 @@ def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = 
     original_avg = (original_salary["min"] + original_salary["max"]) / 2
     
     for attempt in range(1, max_attempts + 1):
-        logger.info(f"Attempt {attempt} to improve resume with salary check...")
+        logger.info(f"Attempt {attempt} with salary check...")
         
         result = improve_resume_with_llm(original_resume, attempt)
         attempts.append(result)
         
         if result["success"]:
-            # Проверяем, улучшилась ли зарплата
+            # Быстрая проверка зарплаты
             improved_resume = {
                 "vacancy_nm": result["improved_data"]["improved_vacancy_nm"],
                 "experience": result["improved_data"]["improved_experience"],
@@ -386,9 +388,9 @@ def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = 
                 improved_avg = (improved_salary["min"] + improved_salary["max"]) / 2
                 salary_improvement = improved_avg - original_avg
                 
-                logger.info(f"Attempt {attempt}: Salary improvement = {salary_improvement}")
+                logger.info(f"Attempt {attempt}: +{salary_improvement:.0f}")
                 
-                # Сохраняем лучшее улучшение
+                # Обновляем лучшее улучшение
                 if salary_improvement > best_salary_improvement:
                     best_salary_improvement = salary_improvement
                     best_improvement = {
@@ -398,9 +400,9 @@ def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = 
                         "attempt": attempt
                     }
                 
-                # Если достигли значительного улучшения, можно остановиться
-                if salary_improvement > 10000:  # Порог улучшения в 10000 рублей
-                    logger.info(f"Significant salary improvement achieved on attempt {attempt}")
+                # Быстрый выход при хорошем результате
+                if salary_improvement > 5000:  # Снижен порог
+                    logger.info(f"Good improvement on attempt {attempt}")
                     return {
                         "success": True,
                         "improved_data": result["improved_data"],
@@ -412,11 +414,13 @@ def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = 
                         "found_improvement": True
                     }
         
-        time.sleep(2)
+        # Уменьшена задержка
+        if attempt < max_attempts:
+            time.sleep(1)
     
-    # Если дошли до конца, возвращаем лучшее улучшение (если есть)
+    # Быстрая обработка результатов
     if best_improvement and best_salary_improvement > 0:
-        logger.info(f"Best improvement found on attempt {best_improvement['attempt']} with salary improvement {best_salary_improvement}")
+        logger.info(f"Best improvement: +{best_salary_improvement:.0f}")
         return {
             "success": True,
             "improved_data": best_improvement["improved_data"],
@@ -428,8 +432,7 @@ def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = 
             "found_improvement": True
         }
     elif best_improvement:
-        # Есть улучшенное резюме, но зарплата не выросла
-        logger.info(f"Resume improved but salary didn't increase")
+        logger.info("Resume improved but salary unchanged")
         return {
             "success": True,
             "improved_data": best_improvement["improved_data"],
@@ -441,13 +444,14 @@ def improve_resume_with_salary_check(original_resume: dict, max_attempts: int = 
             "found_improvement": False
         }
     else:
-        logger.warning(f"All {max_attempts} attempts failed to improve resume")
+        logger.warning(f"All {max_attempts} attempts failed")
         return {
             "success": False,
-            "error": f"All {max_attempts} attempts failed to improve resume",
+            "error": f"All {max_attempts} attempts failed",
             "total_attempts": max_attempts,
             "all_attempts": attempts
         }
+
 
 
 if __name__ == "__main__":
