@@ -202,11 +202,17 @@ def improve_resume_with_retry(resume_data: dict, max_attempts: int = None) -> di
     }
 
 
-def extract_years_from_experience(experience: str) -> int:
+def extract_years_from_experience(experience) -> int:
     """Извлекает количество лет опыта из текстового описания"""
     if not experience:
         return 0
+    
+    # Если experience уже является числом, возвращаем его
+    if isinstance(experience, (int, float)):
+        return int(experience)
         
+    # Преобразуем в строку, если это не строка
+    experience = str(experience)
     experience_lower = experience.lower().strip()
     
     # Поиск чисел в тексте
